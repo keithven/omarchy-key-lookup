@@ -1,0 +1,16 @@
+{
+  "title": "KEY LOOKUP",
+  "prompt": "Press a combo, or type to search",
+  "safe": "Nothing runs until you press Enter",
+  "unbound": "Not bound to anything",
+  "loading": "Reading bindings…",
+  "noMatches": "No bindings match",
+  "thisKey": "This key",
+  "matchesLabel": "Matches",
+  "onRelease": "(fires on release)",
+  "cantRun": "This one can't be run from here; press its keys to use it",
+  "hintType": "search",
+  "hintSelect": "select",
+  "hintRun": "run",
+  "hintClose": "close"
+}

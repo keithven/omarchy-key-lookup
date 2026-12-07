@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Print every Hyprland key binding as JSON, keyed by keycode + modmask.
+
+Named binds (K, RETURN, XF86AudioMute) are resolved to keycodes through the
+active keyboard's compiled keymap, so the lookup panel can match a press by
+its raw scan code alone, the same way for letters, digits and media keys.
+"""
+import json
+import re
+import subprocess
+
+MODS = [(64, "SUPER"), (4, "CTRL"), (8, "ALT"), (1, "SHIFT")]
+
+
+def run(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout
+
+
+def keymap_tables():
+    layout, variant = "us", ""
+    try:
+        kbs = json.loads(run("hyprctl", "devices", "-j"))["keyboards"]
+        main = next((k for k in kbs if k.get("main")), kbs[0] if kbs else None)
+        if main:
+            layout = (main.get("layout") or "us").split(",")[0]
+            variant = (main.get("variant") or "").split(",")[0]
+    except Exception:
+        pass
+    cmd = ["xkbcli", "compile-keymap", "--layout", layout]
+    if variant:
+        cmd += ["--variant", variant]
+    text = run(*cmd)
+
+    codes, aliases = {}, {}
+    for name, num in re.findall(r"^\s*<([^>]+)>\s*=\s*(\d+);", text, re.M):
+        codes[name] = int(num)
+    for alias, target in re.findall(r"alias\s*<([^>]+)>\s*=\s*<([^>]+)>;", text):
+        aliases[alias] = target
+
+    # keysym name (lowercase) -> keycode; the lowest shift level wins, so
+    # "k" and "K" both land on the K key rather than somewhere odd.
+    by_sym = {}
+    by_level = {}
+    labels = {}
+    for name, body in re.findall(r"key\s*<([^>]+)>\s*\{([^}]*)\}", text):
+        code = codes.get(name) or codes.get(aliases.get(name, ""))
+        if code is None:
+            continue
+        group = re.search(r"\[([^\]]*)\]", body)
+        if not group:
+            continue
+        syms = [s.strip() for s in group.group(1).split(",")]
+        if syms and syms[0]:
+            labels[code] = pretty_key(syms[0])
+        for level, sym in enumerate(syms):
+            key = sym.lower()
+            if key and (key not in by_sym or level < by_level[key]):
+                by_sym[key] = code
+                by_level[key] = level
+    return by_sym, labels
+
+
+PRETTY = {
+    "return": "Return", "space": "Space", "tab": "Tab", "escape": "Esc",
+    "backspace": "Backspace", "delete": "Delete", "print": "Print",
+    "period": ".", "comma": ",", "slash": "/", "up": "Up", "down": "Down",
+    "left": "Left", "right": "Right", "home": "Home",
+}
+
+
+def pretty_key(name):
+    low = name.lower()
+    if low in PRETTY:
+        return PRETTY[low]
+    if low.startswith("xf86"):
+        return name[4:]
+    return name.upper() if len(name) == 1 else name
+
+
+def run_records():
+    """How the Super+K menu would run each binding: (mods, key) -> entries."""
+    table = {}
+    for line in run("omarchy-menu-keybindings", "--records").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3 or "\u2192" not in parts[0]:
+            continue
+        combos, desc = (x.strip() for x in parts[0].split("\u2192", 1))
+        entry = {"description": desc, "dispatcher": parts[1], "arg": "\t".join(parts[2:])}
+        # One row can list several combos ("SUPER + W / SUPER + Q").
+        for combo in combos.split(" / "):
+            left, _, key = combo.strip().rpartition(" + ")
+            key = key or combo.strip()
+            mods = tuple(sorted(left.split())) if left else ()
+            table.setdefault((mods, key.lower()), []).append(entry)
+            # The menu renames some keys (Mac top row: XF86MonBrightnessUp
+            # shows as F2), so also file each entry by its description.
+            table.setdefault((mods, "desc:" + desc), []).append(entry)
+    return table
+
+
+def main():
+    by_sym, labels = keymap_tables()
+    records = run_records()
+    out = []
+    for b in json.loads(run("hyprctl", "binds", "-j")):
+        if b.get("mouse") or b.get("submap") or b.get("catch_all"):
+            continue
+        key = b.get("key") or ""
+        if key.startswith(("mouse", "switch:")):
+            continue
+        code = b.get("keycode") or 0
+        if not code:
+            code = by_sym.get(key.lower(), 0)
+        if not code:
+            continue
+        mask = int(b.get("modmask") or 0)
+        mods = [label for bit, label in MODS if mask & bit]
+        label = pretty_key(key) if key else labels.get(code, str(code))
+        desc = b.get("description") or ""
+        if not desc:
+            arg = str(b.get("arg") or "")
+            desc = arg if not arg.isdigit() else b.get("dispatcher", "")
+        raw_key = key or labels.get(code, "")
+        mod_key = tuple(sorted(mods))
+        entries = records.get((mod_key, raw_key.lower()), []) \
+            or records.get((mod_key, "desc:" + (b.get("description") or "")), [])
+        pick = next((e for e in entries if e["description"] == (b.get("description") or "")), entries[0] if entries else None)
+        out.append({
+            "dispatcher": pick["dispatcher"] if pick else "",
+            "arg": pick["arg"] if pick else "",
+            "keycode": code,
+            "modmask": mask,
+            "mods": mods,
+            "key": label,
+            "description": desc,
+            "release": bool(b.get("release")),
+            "repeat": bool(b.get("repeat")),
+        })
+    print(json.dumps({"binds": out, "labels": labels}))
+
+
+if __name__ == "__main__":
+    main()
