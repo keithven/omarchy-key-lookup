@@ -1,0 +1,80 @@
+#!/bin/bash
+# Switches Hyprland into and out of Key Lookup's submap, in which the only
+# binding is Escape, so key combos reach the panel instead of running.
+#
+#   keylookup-submap enter <submap> <hide command...>
+#       Notes the submap that's active now, registers <submap> if it isn't
+#       already, and switches to it. Prints the submap to go back to
+#       ("reset" for the default).
+#   keylookup-submap leave <submap> <previous>
+#       Goes back to <previous>, but only while <submap> is still the active
+#       one: if something else has switched submaps since, it's left alone.
+#   keylookup-submap escape <submap> <hide command...>
+#       Run by the submap's Escape binding, which has already gone back to the
+#       default submap: returns to the submap that was active before, if it
+#       wasn't the default, then runs the hide command.
+#
+# The submap is registered once and never unbound: `hl.unbind` inside a
+# submap also removes that key from every other submap. Its Escape binding
+# goes straight to the default submap inside Hyprland first, so it still gets
+# you out if this script or the shell has gone.
+set -uo pipefail
+
+current() { hyprctl submap 2>/dev/null | head -n 1; }
+# A JSON string literal is also a valid Lua string literal.
+lua_string() { jq -Rn --arg s "$1" '$s'; }
+
+cmd="${1:-}"
+name="${2:?submap name}"
+shift 2
+
+runtime="${XDG_RUNTIME_DIR:-/tmp}"
+state="$runtime/$name.previous"
+
+# One switch at a time, even across separate runs: a leave started while an
+# enter is still going waits for it to finish.
+exec 9>"$runtime/$name.submap.lock"
+flock -w 5 9 || exit 1
+
+case "$cmd" in
+  enter)
+    (($# > 0)) || { echo "enter: hide command needed" >&2; exit 2; }
+    previous=$(current)
+    if [[ -z $previous || $previous == default || $previous == "$name" ]]; then
+      previous=reset
+    fi
+    printf '%s\n' "$previous" >"$state"
+
+    if ! hyprctl binds -j | jq -e --arg n "$name" 'any(.[]; .submap == $n)' >/dev/null; then
+      self=$(realpath "$0")
+      escape_cmd=$(printf '%q ' "$self" escape "$name" "$@")
+      hyprctl eval "hl.define_submap($(lua_string "$name"), function()
+        hl.bind(\"ESCAPE\", function()
+          hl.dispatch(hl.dsp.submap(\"reset\"))
+          hl.exec_cmd($(lua_string "$escape_cmd"))
+        end)
+      end)" >/dev/null
+    fi
+
+    hyprctl dispatch "hl.dsp.submap($(lua_string "$name"))" >/dev/null
+    [[ $(current) == "$name" ]] || exit 1
+    printf '%s\n' "$previous"
+    ;;
+  leave)
+    previous="${1:-reset}"
+    [[ $(current) == "$name" ]] || exit 0
+    hyprctl dispatch "hl.dsp.submap($(lua_string "$previous"))" >/dev/null
+    ;;
+  escape)
+    previous=$(cat "$state" 2>/dev/null || echo reset)
+    if [[ $previous != reset && $(current) == default ]]; then
+      hyprctl dispatch "hl.dsp.submap($(lua_string "$previous"))" >/dev/null
+    fi
+    (($# > 0)) && "$@" >/dev/null 2>&1
+    exit 0
+    ;;
+  *)
+    echo "usage: keylookup-submap enter <submap> <hide command...> | leave <submap> <previous> | escape <submap> <hide command...>" >&2
+    exit 2
+    ;;
+esac

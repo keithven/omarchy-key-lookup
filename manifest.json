@@ -2,12 +2,15 @@
   "schemaVersion": 1,
   "id": "io.github.keithven.key-lookup",
   "name": "Key Lookup",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "keithven",
   "license": "MIT",
   "description": "Press any key combo to see what it's bound to without running it, or type to search your bindings, then press Enter to run one.",
-  "kinds": ["panel"],
+  "kinds": [
+    "panel"
+  ],
   "entryPoints": {
     "panel": "Panel.qml"
-  }
+  },
+  "keepLoaded": true
 }

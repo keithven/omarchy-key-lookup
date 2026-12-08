@@ -13,7 +13,8 @@ import qs.Ui
 //
 // Opening the panel registers a Hyprland submap whose only binding is Escape
 // (through `hyprctl eval`, so nothing has to be added to the user's config)
-// and switches to it. In a submap none of the normal bindings fire, so every
+// and switches to it; closing goes back to whatever submap was active
+// before. keylookup-submap does both, one at a time. In a submap none of the normal bindings fire, so every
 // combo falls through to this window, which matches it against
 // `hyprctl binds` by raw keycode + modifier mask. Escape is a real Hyprland
 // binding in that submap, so it gets you out even if the shell has gone.
@@ -57,16 +58,51 @@ Item {
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   readonly property string pluginId: (root.manifest && root.manifest.id) || "io.github.keithven.key-lookup"
-  readonly property string submapName: "keylookup"
+  // Namespaced, so it can't collide with a submap of the user's own.
+  readonly property string submapName: root.pluginId
 
-  // Registered afresh on every open: a config reload drops runtime submaps.
-  // Escape leaves the submap and hides the panel, all inside Hyprland.
-  function enterSubmap() {
-    var hide = "omarchy-shell -q shell hide " + root.pluginId
-    var lua = "hl.define_submap(" + JSON.stringify(root.submapName) + ", function() "
-      + "hl.bind(\"ESCAPE\", function() hl.dispatch(hl.dsp.submap(\"reset\")) hl.exec_cmd(" + JSON.stringify(hide) + ") end) "
-      + "end) hl.dispatch(hl.dsp.submap(" + JSON.stringify(root.submapName) + "))"
-    Quickshell.execDetached(["hyprctl", "eval", lua])
+  // Entering and leaving the submap run one at a time (keylookup-submap),
+  // so a quick open-then-close always enters before it leaves. wantSubmap is
+  // what the panel wants; inSubmap is what has actually happened.
+  property bool wantSubmap: false
+  property bool inSubmap: false
+  property string previousSubmap: "reset"
+
+  function syncSubmap() {
+    if (submapProc.running) return
+    if (root.wantSubmap && !root.inSubmap) {
+      submapProc.entering = true
+      submapProc.command = [root.pluginDir + "/keylookup-submap", "enter", root.submapName,
+        "omarchy-shell", "-q", "shell", "hide", root.pluginId]
+      submapProc.running = true
+    } else if (!root.wantSubmap && root.inSubmap) {
+      submapProc.entering = false
+      submapProc.command = [root.pluginDir + "/keylookup-submap", "leave", root.submapName, root.previousSubmap]
+      submapProc.running = true
+    }
+  }
+
+  // Kept loaded (manifest keepLoaded), so this only happens when the plugin
+  // is switched off or the shell restarts. Don't leave shortcuts paused: the
+  // helper's lock makes this wait for an enter that's still running.
+  Component.onDestruction: {
+    if (root.inSubmap || submapProc.running)
+      Quickshell.execDetached([root.pluginDir + "/keylookup-submap", "leave", root.submapName, root.previousSubmap])
+  }
+
+  Process {
+    id: submapProc
+    property bool entering: false
+    stdout: StdioCollector { id: submapOut }
+    onExited: function(exitCode) {
+      if (entering) {
+        root.inSubmap = exitCode === 0
+        if (root.inSubmap) root.previousSubmap = String(submapOut.text).trim() || "reset"
+      } else {
+        root.inSubmap = false
+      }
+      Qt.callLater(root.syncSubmap)
+    }
   }
 
   function open(payloadJson) {
@@ -84,7 +120,8 @@ Item {
       if (payload.code) { root.pressedCode = Number(payload.code) || 0; root.pressedMask = Number(payload.mask) || 0 }
       if (payload.search) root.searchText = String(payload.search).slice(0, 40)
     } catch (e) {}
-    root.enterSubmap()
+    root.wantSubmap = true
+    root.syncSubmap()
     // Bindings can change between summons; read them fresh each time.
     root.loading = true
     dataProc.running = false
@@ -95,11 +132,12 @@ Item {
   }
 
   function close() {
-    var wasOpen = root.opened
     root.opened = false
     // Leave the submap however we were closed (scrim click, IPC, Escape,
-    // Enter), or the user would be stuck with no bindings.
-    if (wasOpen) Hyprland.dispatch("hl.dsp.submap(\"reset\")")
+    // Enter). If Escape already left it, or another submap has taken over,
+    // keylookup-submap leaves things as they are.
+    root.wantSubmap = false
+    root.syncSubmap()
   }
 
   function dismiss() {
