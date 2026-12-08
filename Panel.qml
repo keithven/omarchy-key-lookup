@@ -66,7 +66,6 @@ Item {
   // what the panel wants; inSubmap is what has actually happened.
   property bool wantSubmap: false
   property bool inSubmap: false
-  property string previousSubmap: "reset"
 
   function syncSubmap() {
     if (submapProc.running) return
@@ -77,7 +76,7 @@ Item {
       submapProc.running = true
     } else if (!root.wantSubmap && root.inSubmap) {
       submapProc.entering = false
-      submapProc.command = [root.pluginDir + "/keylookup-submap", "leave", root.submapName, root.previousSubmap]
+      submapProc.command = [root.pluginDir + "/keylookup-submap", "leave", root.submapName]
       submapProc.running = true
     }
   }
@@ -87,17 +86,15 @@ Item {
   // helper's lock makes this wait for an enter that's still running.
   Component.onDestruction: {
     if (root.inSubmap || submapProc.running)
-      Quickshell.execDetached([root.pluginDir + "/keylookup-submap", "leave", root.submapName, root.previousSubmap])
+      Quickshell.execDetached([root.pluginDir + "/keylookup-submap", "leave", root.submapName])
   }
 
   Process {
     id: submapProc
     property bool entering: false
-    stdout: StdioCollector { id: submapOut }
     onExited: function(exitCode) {
       if (entering) {
         root.inSubmap = exitCode === 0
-        if (root.inSubmap) root.previousSubmap = String(submapOut.text).trim() || "reset"
       } else {
         root.inSubmap = false
       }

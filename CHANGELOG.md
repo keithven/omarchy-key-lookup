@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.2
+
+- Leaving the submap reads the previous submap that entering saved, under
+  the same lock, so unloading the panel mid-entry still returns you to the
+  right place.
+- Lock and state files live only in the session's private runtime directory
+  (`XDG_RUNTIME_DIR`, which must be owned by you with mode 700); there is no
+  fallback to a shared temporary directory, links at those paths are
+  refused, and the state file is replaced atomically rather than written
+  through.
+
 ## 1.0.1
 
 - Opening and closing the panel can no longer leave your shortcuts paused:

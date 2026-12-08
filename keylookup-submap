@@ -6,9 +6,10 @@
 #       Notes the submap that's active now, registers <submap> if it isn't
 #       already, and switches to it. Prints the submap to go back to
 #       ("reset" for the default).
-#   keylookup-submap leave <submap> <previous>
-#       Goes back to <previous>, but only while <submap> is still the active
-#       one: if something else has switched submaps since, it's left alone.
+#   keylookup-submap leave <submap>
+#       Goes back to the submap that was active before (as saved by enter),
+#       but only while <submap> is still the active one: if something else
+#       has switched submaps since, it's left alone.
 #   keylookup-submap escape <submap> <hide command...>
 #       Run by the submap's Escape binding, which has already gone back to the
 #       default submap: returns to the submap that was active before, if it
@@ -28,12 +29,30 @@ cmd="${1:-}"
 name="${2:?submap name}"
 shift 2
 
-runtime="${XDG_RUNTIME_DIR:-/tmp}"
+fail() { echo "${0##*/}: $*" >&2; exit 1; }
+
+# Lock and state files live only in the session's private runtime directory:
+# never a shared temporary directory, and never written through a link.
+runtime="${XDG_RUNTIME_DIR:-}"
+[[ -n $runtime && -d $runtime && ! -L $runtime && -O $runtime ]] ||
+  fail "XDG_RUNTIME_DIR must be a directory owned by you"
+[[ $(stat -c %a "$runtime") == 700 ]] || fail "XDG_RUNTIME_DIR must be private (mode 700)"
+lock="$runtime/$name.submap.lock"
 state="$runtime/$name.previous"
+for file in "$lock" "$state"; do
+  [[ -L $file ]] && fail "refusing to use a link: $file"
+done
+
+# The submap that was active before entering, as saved by enter.
+saved_previous() {
+  local value
+  value=$(head -n 1 "$state" 2>/dev/null) || value=""
+  [[ -n $value ]] && printf '%s\n' "$value" || echo reset
+}
 
 # One switch at a time, even across separate runs: a leave started while an
-# enter is still going waits for it to finish.
-exec 9>"$runtime/$name.submap.lock"
+# enter is still going waits for it to finish, then reads what it saved.
+exec 9>>"$lock"
 flock -w 5 9 || exit 1
 
 case "$cmd" in
@@ -43,7 +62,10 @@ case "$cmd" in
     if [[ -z $previous || $previous == default || $previous == "$name" ]]; then
       previous=reset
     fi
-    printf '%s\n' "$previous" >"$state"
+    # Written to a fresh file and moved into place, so an existing file (or
+    # link) at that path is replaced rather than written through.
+    tmp=$(mktemp "$runtime/.$name.previous.XXXXXX") || fail "can't save the previous submap"
+    printf '%s\n' "$previous" >"$tmp" && mv -f "$tmp" "$state" || { rm -f "$tmp"; fail "can't save the previous submap"; }
 
     if ! hyprctl binds -j | jq -e --arg n "$name" 'any(.[]; .submap == $n)' >/dev/null; then
       self=$(realpath "$0")
@@ -61,12 +83,12 @@ case "$cmd" in
     printf '%s\n' "$previous"
     ;;
   leave)
-    previous="${1:-reset}"
+    previous=$(saved_previous)
     [[ $(current) == "$name" ]] || exit 0
     hyprctl dispatch "hl.dsp.submap($(lua_string "$previous"))" >/dev/null
     ;;
   escape)
-    previous=$(cat "$state" 2>/dev/null || echo reset)
+    previous=$(saved_previous)
     if [[ $previous != reset && $(current) == default ]]; then
       hyprctl dispatch "hl.dsp.submap($(lua_string "$previous"))" >/dev/null
     fi
@@ -74,7 +96,7 @@ case "$cmd" in
     exit 0
     ;;
   *)
-    echo "usage: keylookup-submap enter <submap> <hide command...> | leave <submap> <previous> | escape <submap> <hide command...>" >&2
+    echo "usage: keylookup-submap enter <submap> <hide command...> | leave <submap> | escape <submap> <hide command...>" >&2
     exit 2
     ;;
 esac
